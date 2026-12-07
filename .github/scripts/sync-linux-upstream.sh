@@ -17,6 +17,9 @@ if ! git merge-base --is-ancestor "$upstream" HEAD; then
   git -c core.hooksPath=/dev/null merge --no-edit --no-ff --no-commit "$upstream" || test -f "$(git rev-parse --git-path MERGE_HEAD)"
   # Workflow definitions belong to the fork; GITHUB_TOKEN cannot modify them.
   if [[ -n $(git ls-files -- .github/workflows) ]]; then
+    git rm -rf --ignore-unmatch -- .github/workflows
+  fi
+  if git cat-file -e "$before:.github/workflows" 2>/dev/null; then
     git restore --source="$before" --staged --worktree -- .github/workflows
   fi
   conflicts=$(git diff --name-only --diff-filter=U)

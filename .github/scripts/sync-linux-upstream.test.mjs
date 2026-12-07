@@ -112,3 +112,35 @@ test('retains fork workflows when upstream edits or adds workflow files', t => {
   assert.equal(existsSync(join(f.work, '.github/workflows/new.yml')), false)
   f.git(f.work, 'merge-base', '--is-ancestor', f.git(f.seed, 'rev-parse', 'HEAD'), 'HEAD')
 })
+
+for (const retained of [false, true]) {
+  test(`preserves workflow modify/delete decisions with retained workflows=${retained}`, t => {
+    const f = fixture(t)
+    mkdirSync(join(f.seed, '.github', 'workflows'), { recursive: true })
+    f.commit(f.seed, '.github/workflows/retired.yml', 'name: Original\n')
+    if (retained) f.commit(f.seed, '.github/workflows/retained.yml', 'name: Shared\n')
+    f.git(f.seed, 'push', f.upstream, 'HEAD:master')
+    f.git(f.work, 'fetch', f.upstream, 'master')
+    f.git(f.work, 'merge', '--ff-only', 'FETCH_HEAD')
+    f.git(f.work, 'rm', '.github/workflows/retired.yml')
+    f.git(f.work, 'commit', '-m', 'Remove inherited workflow')
+    if (retained) f.commit(f.work, '.github/workflows/retained.yml', 'name: Fork\n')
+    f.git(f.work, 'push', 'origin', 'HEAD:linux-desktop-build')
+    const previous = f.git(f.work, 'rev-parse', 'HEAD')
+    f.commit(f.seed, '.github/workflows/retired.yml', 'name: Updated upstream\n')
+    if (retained) {
+      f.git(f.seed, 'rm', '.github/workflows/retained.yml')
+      f.git(f.seed, 'commit', '-m', 'Remove upstream workflow')
+    }
+    f.commit(f.seed, 'official.txt', 'official change\n')
+    f.git(f.seed, 'push', f.upstream, 'HEAD:master')
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.equal(f.git(f.work, 'diff', '--name-only', previous, 'HEAD', '--', '.github/workflows'), '')
+    assert.equal(readFileSync(join(f.work, 'official.txt'), 'utf8'), 'official change\n')
+    assert.equal(f.git(f.work, 'status', '--porcelain'), '')
+    assert.equal(f.git(f.root, '--git-dir', f.fork, 'rev-parse', 'linux-desktop-build'), f.git(f.work, 'rev-parse', 'HEAD'))
+    f.git(f.work, 'merge-base', '--is-ancestor', previous, 'HEAD')
+    f.git(f.work, 'merge-base', '--is-ancestor', f.git(f.seed, 'rev-parse', 'HEAD'), 'HEAD')
+  })
+}

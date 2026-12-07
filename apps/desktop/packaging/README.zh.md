@@ -64,7 +64,7 @@ pnpm --dir apps/desktop run package:win:x64 --build-version 0.1.6-alpha.1.202609
 
 production 发布使用产品版本本身，不传 `--build-version`。其上传成功后会把打包所用 commit 打成 `desktop-v<版本>` 标签；来自有改动工作区的构建不打标签，打标签失败也只打印手工命令，不会让已完成的上传变成失败。test 与本地构建有意不留标签，而所有产物的清单都记录 `dshBuildCommit` 与 `dshBuildDirty`，直接分发的构建同样可溯源。
 
-安装包独立于版本和发布环境内置 `DSH_DESKTOP_UPDATE_CHANNEL`（默认 `stable`，也可选择 `nightly`）作为包内渠道标记；运行时在[桌面设置](../README.zh.md#local-desktop-settings)解锁前固定检查 `stable`，发布工作流也独立于该包内标记选择发布目标渠道。操作人员独立于版本后缀选择目标渠道；两个渠道均接受正式版本和预发布版本。稳定产品可生成 `-test.<date>.<sequence>` 构建，但该版本低于稳定基准，不能升级已安装的更高版本。保持自动降级关闭；稳定修复版需要提升产品版本。CI 版本选择与发布见 [CI 发布](../publishing/ci/README.zh.md#package-and-publish)。
+安装包独立于版本和发布环境内置 `DSH_DESKTOP_UPDATE_CHANNEL`（默认 `stable`，也可选择 `develop` 或 `nightly`）作为包内渠道标记；运行时由[桌面设置](../README.zh.md#local-desktop-settings)选择渠道。未保存渠道时，develop 包默认使用 `develop`，其他包默认使用 `stable`，仅 `nightly` 要求解锁资格，发布工作流也独立于该包内标记选择发布目标渠道。操作人员独立于版本后缀选择目标渠道；三个渠道均接受正式版本和预发布版本。稳定产品可生成 `-test.<date>.<sequence>` 构建，但该版本低于稳定基准，不能升级已安装的更高版本。保持自动降级关闭；稳定修复版需要提升产品版本。CI 版本选择与发布见 [CI 发布](../publishing/ci/README.zh.md#package-and-publish)。
 
 <a id="configuration-and-local-builds"></a>
 
@@ -160,7 +160,7 @@ bash apps/desktop/scripts/macos-runner-service.sh status "$HOME/dsh-ci/runner"
 pnpm run package:desktop:win:x64:unsigned
 ```
 
-该命令读取 `.env.windows`，要求设置 `DSH_DESKTOP_APP_ID` 和[强制更新策略配置](../README.zh.md#mandatory-update-policy)，包括真实的 HTTPS 服务 origin。本机验收和 CI 使用 Node 24；其他工具为根 `packageManager` 固定版本的 pnpm、Git、PowerShell 7（`pwsh`）、tar、Python、Visual C++ Build Tools 和 Windows SDK。Python 不在 `PATH` 中时设置 `PYTHON`。命令将安装包写入 `.desktop-build/targets/win-x64/unsigned-artifacts/`，省略普通自动更新配置，清除签名凭据，且不生成发布完成记录。无需 EV 或上传凭据。签名打包和上传仍遵循正式发布要求。
+该命令读取 `.env.windows`，要求设置 `DSH_DESKTOP_APP_ID` 和[强制更新策略配置](../README.zh.md#mandatory-update-policy)，包括真实的 HTTPS 服务 origin。本机验收和 CI 使用 Node 24；其他工具为根 `packageManager` 固定版本的 pnpm、Git、PowerShell 7（`pwsh`）、tar、Python、Visual C++ Build Tools、Windows SDK 和 .NET SDK。本机 SDK 缺失或不兼容时，打包会在构建 helper 时失败。Windows 打包在 `windows:cua-helper` 阶段构建 Computer Use helper，将整个发布目录放入 `app.asar.unpacked`，以便 exe 从同一目录加载配套文件。Python 不在 `PATH` 中时设置 `PYTHON`。命令将安装包写入 `.desktop-build/targets/win-x64/unsigned-artifacts/`，省略普通自动更新配置，清除签名凭据，且不生成发布完成记录。无需 EV 或上传凭据。签名打包和上传仍遵循正式发布要求。
 
 先运行 `pnpm install --frozen-lockfile`，再运行 `pnpm run package:desktop:win:x64:unsigned --check` 校验配置和工具，最后执行上面的完整命令。打包自行执行完整构建和隔离的运行时 smoke，不调用在线模型。阶段日志保留在 `.desktop-build/packaging-runs/`；仅构建成功不代表安装包验证通过。依赖安装和运行时准备需要访问 npm、GitHub release 资源和 nodejs.org；网络需要时使用现有 registry 和代理配置。缓存与工具位置属于构建机器配置，不在跟踪文件中固定个人路径。
 
@@ -195,7 +195,7 @@ Linux 安装包使用 sharp 的 WASM 后端，避开 Electron 的 GLib 符号冲
 
 ### Fork 自动化
 
-`hzwzwzw/deepseek-harness` 中的 [Linux 工作流](../../../.github/workflows/linux-desktop.yml) 在推送 `linux-desktop-build`、手动触发以及每周一北京时间 03:23（UTC 周日 19:23）运行。该分支设为 fork 的默认分支，以便定时任务运行。工作流将官方 `deepseek-ai/deepseek-harness` 的 master 合并进来，不执行变基或强制推送；冲突时中止合并并将本次运行标为失败，不修改远端分支。`.github/workflows` 由 fork 维护：每次合并均排除上游对工作流的修改、增删，因此同步不需要工作流写权限凭据。fork 的 master 分支保持不变。fork 中继承的上游工作流保持禁用。
+`hzwzwzw/deepseek-harness` 中的 [Linux 工作流](../../../.github/workflows/linux-desktop.yml) 在推送 `linux-desktop-build`、手动触发以及每周一北京时间 03:23（UTC 周日 19:23）运行。该分支设为 fork 的默认分支，以便定时任务运行。工作流将官方 `deepseek-ai/deepseek-harness` 的 master 合并进来，不执行变基或强制推送；冲突时中止合并并将本次运行标为失败，不修改远端分支。`.github/workflows` 由 fork 维护：每次合并均排除上游对工作流的修改、增删（包括修改与删除冲突），因此同步不需要工作流写权限凭据。fork 的 master 分支保持不变。fork 中继承的上游工作流保持禁用。
 
 新源码提交、尚未发布的失败构建，以及手动选择 `force_build` 的运行，会在 Ubuntu 24.04 x64 和 ARM64 runner 上原生构建，使用锁定的包管理器和 Node 24.22.3。每个构建执行本地配置构建检查、打包运行时冒烟检查和 Linux 回归测试。两种架构均通过后才发布；失败时上一版 release 仍可下载。工作流使用内置 `GITHUB_TOKEN`，不需要个人令牌或官方签名、发布密钥。
 
