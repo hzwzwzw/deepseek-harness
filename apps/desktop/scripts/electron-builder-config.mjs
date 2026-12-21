@@ -61,7 +61,6 @@ export function createElectronBuilderConfig(
     throw new Error('desktop package: DSH_DESKTOP_UNSIGNED must be 0 or 1')
   }
   const unsigned = env.DSH_DESKTOP_UNSIGNED === '1'
-  if (resolvedPlatform === 'linux' && !unsigned) throw new Error('desktop package: Linux supports local unsigned builds only')
   const skipNotarization = env.DSH_DESKTOP_MACOS_SKIP_NOTARIZATION === '1'
   if (env.DSH_DESKTOP_MACOS_SKIP_NOTARIZATION !== undefined && !['0', '1'].includes(env.DSH_DESKTOP_MACOS_SKIP_NOTARIZATION)) {
     throw new Error('desktop package: DSH_DESKTOP_MACOS_SKIP_NOTARIZATION must be 0 or 1')
@@ -69,7 +68,7 @@ export function createElectronBuilderConfig(
   if (skipNotarization && (unsigned || resolvedPlatform !== 'darwin')) throw new Error('Skipping notarization requires a signed macOS build')
   const packagesMacOS = targetPlatform === 'darwin' || (targetPlatform === undefined && hostPlatform === 'darwin')
   const packagesWindows = resolvedPlatform === 'win32'
-  const policy = (packagesMacOS || resolvedPlatform === 'linux') && unsigned ? undefined : resolveDesktopPolicyEnvironment(env)
+  const policy = !packagesWindows && unsigned ? undefined : resolveDesktopPolicyEnvironment(env)
   if (resolvedPlatform === 'win32') installWindowsDirectoryInstaller()
   const macOSSigning = packagesMacOS && !unsigned ? resolveMacOSSigningEnvironment(env) : undefined
   if (packagesMacOS && !unsigned && !skipNotarization) resolveMacOSNotarizationEnvironment(env)
@@ -79,14 +78,17 @@ export function createElectronBuilderConfig(
   let dshDestination
   let windowsCode = []
   const receiverBase = `lib/native/${resolvedPlatform}-${resolvedArch}/frame-forwarding`
-  const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', '**/@vscode/ripgrep-*/bin/rg',
+  const unpack = [`${receiverBase}.json`, '**/*.{node,dylib,dll,so,exe}', '**/*.so.*', '**/spawn-helper', '**/@deepseek-ai/node-addon-system-linux-x64/bin/landlock-run', '**/@vscode/ripgrep-*/bin/rg',
     `**/node_modules/@deepseek-ai/libreoffice-kit-${resolvedPlatform}-${resolvedArch}/**/*`,
     // LaunchServices opens the Computer Use helper as an application, so every file of its bundles stays on disk.
     // Both architectures ship: they form one notarized payload whose manifest staging verifies as a whole.
     '**/node_modules/@deepseek-ai/dsh-cua-macos/native/bin/**/*',
     // Windows starts the Computer Use helper from its publish directory, where the executable reads the
     // configuration files beside it from disk. ASAR entries are invisible to that process.
-    '**/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/**/*']
+    '**/node_modules/@deepseek-ai/dsh-cua-windows/native/bin/**/*',
+    // The animator reads the files its build leaves beside it from disk: the border shader on macOS, and its
+    // configuration file on Windows.
+    '**/node_modules/@deepseek-ai/dsh-cua-animations/native/bin/**/*']
   const windowsSigner = packagesWindows && !unsigned
     ? createWindowsTokenSigner({
         certificateFile: env.DSH_DESKTOP_WINDOWS_CER_FILE,
@@ -262,13 +264,15 @@ export function createElectronBuilderConfig(
       },
       target: ['nsis'],
     },
+    // The static AppImage runtime avoids libfuse2. Recheck first launch as a regular user after upgrades.
+    ...(resolvedPlatform === 'linux' ? { toolsets: { appimage: '1.0.3' } } : {}),
     linux: {
+      syncDesktopName: true,
+      executableName: 'deepseek-harness',
+      executableArgs: [],
+      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
       category: 'Development',
       maintainer: 'DeepSeek Harness contributors',
-      executableName: 'deepseek-harness',
-      syncDesktopName: true,
-      icon: fileURLToPath(new URL('../resources/icon-windows.png', import.meta.url)),
-      desktop: { entry: { StartupWMClass: 'deepseek-harness' } },
       target: ['AppImage', 'deb'],
     },
     deb: { packageName: 'deepseek-harness' },

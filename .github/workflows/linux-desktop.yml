@@ -125,6 +125,10 @@ jobs:
           apps/desktop/tests/welcome-window.spec.ts
           apps/desktop/tests/preload-platform.client.spec.ts
           apps/desktop/tests/preload-windows.client.spec.ts
+          apps/desktop/tests/linux-caption.client.spec.ts
+          apps/desktop/tests/linux-appimage-entry.spec.ts
+          apps/desktop/tests/linux-tray.spec.ts
+          apps/desktop/tests/linux-command.spec.ts
           packages/document/office-kit/tests/engine-package.spec.ts
           --maxWorkers=2
       - name: Collect installers and source metadata

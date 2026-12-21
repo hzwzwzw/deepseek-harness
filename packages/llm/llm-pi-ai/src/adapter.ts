@@ -1,28 +1,8 @@
 /**
- * Generic pi-ai-backed implementation of the Harness LLM seam.
- *
- * Each resolution produces one **immutable** snapshot — the profiles plus a
- * `Models` collection holding the `Provider` each route built — and an
- * operation captures a whole snapshot before its first `await`. A
- * configuration change builds a *new* collection rather than mutating the one
- * in use, because `Models.streamSimple()` is lazy: it resolves the provider
- * when the stream is first consumed, which is after the credential await, so a
- * mutated collection would let a request that started under one configuration
- * finish under another — or fail with a provider that no longer exists. This is
- * what makes the seam's per-step call freeze (`llm.prepareCall()`) hold all the
- * way down: switching models mid-reply takes effect on the next step, never
- * inside the one in flight.
- *
- * A route naming a credential reference still resolves it through the harness
- * seam and passes it as the request's `apiKey` option, which pi-ai treats as
- * the highest-priority auth override — that is what keeps the fail-loud
- * reference semantics. Everything that override does not cover reaches pi-ai
- * through the collection's own auth: the credential store holds the records a
- * login wrote and a refresh rotates, and the auth context answers the ambient
- * questions a provider asks while resolving. Both are stable across snapshots,
- * so a configuration change rebuilds the collection without forgetting who is
- * signed in.
- *
+ * Capture an immutable profile and Models snapshot before awaiting credentials. Lazy streams resolve
+ * providers on first consumption, so mutating that collection could switch routes mid-step. Share sign-in
+ * state across snapshots and give explicit credential references priority.
+ * @see [Understand the implementation](../README.md#understand-the-implementation)
  * @module dsh-llm-pi-ai/adapter
  */
 
@@ -38,15 +18,20 @@ import type {
   SimpleStreamOptions,
   ThinkingLevel,
 } from '@earendil-works/pi-ai'
+import { estimateTextAndImageContentTokens } from '@earendil-works/pi-ai/utils/estimate'
 import {
   attributionHeaders,
   contentHasImage,
   LlmAdapter,
   LlmError,
+  offloadedImageText,
+  requestImageHandleText,
+  textOnlyImageText,
 } from '@deepseek-ai/dsh-llm'
 import type {
   GenerateOptions,
   ImageAttachmentAccess,
+  LlmImageRequestPricing,
   LlmModelInfo,
   LlmProviderInfo,
   LlmResolvedModelInfo,
@@ -298,6 +283,29 @@ export class PiAiAdapter extends LlmAdapter {
 
   constructor(private readonly config: PiAiAdapterOptions) {
     super()
+  }
+
+  override imageRequestPricing(provider: string, model: string): LlmImageRequestPricing | undefined {
+    const snapshot = this.current()
+    const selected = snapshot.models.getModel(provider, model)
+    if (selected === undefined) return undefined
+    if (!selected.input.includes('image')) {
+      return { priceImages: images => images.map(({ attachment }) => ({ visualTokens: 0, text: textOnlyImageText(attachment) })) }
+    }
+    const budget = resolveImageRequestBudget(selected, this.profileOf(snapshot, provider))
+    // pi-ai counts image occurrences independently of their encoded bytes.
+    const visualTokens = estimateTextAndImageContentTokens([{ type: 'image', mimeType: 'image/png', data: '' }])
+    return {
+      priceImages: (images) => {
+        const attachments = this.config.resolveAttachments?.()
+        return images.map(({ attachment, offloaded }) => {
+          const access = attachments === undefined ? undefined : this.config.resolveImageAccess?.(attachments, attachment)
+          if (offloaded) return { visualTokens: 0, text: offloadedImageText(attachment, access) }
+          const target = requestImageTarget(attachment, budget)
+          return { visualTokens, text: requestImageHandleText(attachment, target, access) }
+        })
+      },
+    }
   }
 
   override imageRequestTarget(provider: string, model: string, image: ImageAttachmentRef) {

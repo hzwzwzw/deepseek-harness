@@ -6,11 +6,12 @@ import { parseArgs } from 'node:util'
 import { join, resolve } from 'node:path'
 import {
   desktopBuildRecordFilename,
+  type DesktopAutoUpdateTarget,
   resolveDesktopAutoUpdateConfig,
 } from '@deepseek-ai/dsh-desktop-publisher/desktop-auto-update-environment.mjs'
 import { desktopArtifactOutput, desktopTargetBuildPaths, type DesktopBuildTarget } from './desktop-build-paths.mjs'
 import { packageMacOSArtifacts, type DesktopPrepackagedArtifact } from './package-macos.ts'
-import { loadDesktopPackageEnvironment, localLinuxPackageEnvironment, localMacOSPackageEnvironment, validateDesktopPackageEnvironment } from './desktop-package-environment.mjs'
+import { loadDesktopPackageEnvironment, localUnsignedPackageEnvironment, validateDesktopPackageEnvironment } from './desktop-package-environment.mjs'
 import { createPackagingRun, recordPackagingEvent } from './packaging-run.mjs'
 import { withWindowsSigningStage } from './windows-signing-stage.mjs'
 import { prepareWindowsSignatureCacheDirectory, resolveWindowsSignatureCacheDirectory } from './windows-signature-cache-directory.mjs'
@@ -24,6 +25,7 @@ import { DESKTOP_BUILD_VERSION_ENV, resolveDesktopBuildVersion, validateDesktopB
 import { suggestDesktopBuildVersion } from './desktop-build-version-discovery.ts'
 import { desktopBuildCommitEnvironment, readDesktopBuildCommit, resolveDesktopBuildCommit } from './desktop-build-commit.mjs'
 import { requireDesktopToolchain } from './desktop-toolchain-preflight.ts'
+import { nativeBuildEnvironment } from './native-package-builds.mjs'
 import { withMacOSNotarizationProxy } from './macos-notarization-proxy.ts'
 
 const APP_ROOT = resolve(import.meta.dirname, '..')
@@ -47,21 +49,21 @@ const DESKTOP_UPLOAD_CREDENTIAL_ENV_NAMES = new Set([
 /** `--build-version` value that numbers a build after the ones already taken. */
 const AUTOMATIC_BUILD_VERSION = 'auto'
 
-/** Targets supported by the official release and upload service. */
-export type DesktopPackageTargetName = 'mac-arm64' | 'mac-x64' | 'win-x64'
+/** Fixed platform and architecture identifiers exposed by package scripts. */
+export type DesktopPackageTargetName = DesktopAutoUpdateTarget
 
 /** One supported release target and its electron-builder selectors. */
-export type DesktopPackageTarget = {
-  [Name in DesktopBuildTarget]: {
-    readonly name: Name
-    readonly platform: Name extends `linux-${string}` ? 'linux' : Name extends 'win-x64' ? 'win32' : 'darwin'
-    readonly arch: Name extends `${string}-arm64` ? 'arm64' : 'x64'
-    readonly builderPlatform: Name extends `linux-${string}` ? '--linux' : Name extends 'win-x64' ? '--win' : '--mac'
-    readonly builderArch: Name extends `${string}-arm64` ? '--arm64' : '--x64'
-  }
-}[DesktopBuildTarget]
+export interface DesktopPackageTarget {
+  readonly name: DesktopBuildTarget
+  readonly platform: 'darwin' | 'win32' | 'linux'
+  readonly arch: 'arm64' | 'x64'
+  readonly builderPlatform: '--mac' | '--win' | '--linux'
+  readonly builderArch: '--arm64' | '--x64'
+}
 
 const TARGETS: Record<DesktopBuildTarget, DesktopPackageTarget> = {
+  'linux-x64': { name: 'linux-x64', platform: 'linux', arch: 'x64', builderPlatform: '--linux', builderArch: '--x64' },
+  'linux-arm64': { name: 'linux-arm64', platform: 'linux', arch: 'arm64', builderPlatform: '--linux', builderArch: '--arm64' },
   'mac-arm64': {
     name: 'mac-arm64',
     platform: 'darwin',
@@ -75,20 +77,6 @@ const TARGETS: Record<DesktopBuildTarget, DesktopPackageTarget> = {
     arch: 'x64',
     builderPlatform: '--mac',
     builderArch: '--x64',
-  },
-  'linux-x64': {
-    name: 'linux-x64',
-    platform: 'linux',
-    arch: 'x64',
-    builderPlatform: '--linux',
-    builderArch: '--x64',
-  },
-  'linux-arm64': {
-    name: 'linux-arm64',
-    platform: 'linux',
-    arch: 'arm64',
-    builderPlatform: '--linux',
-    builderArch: '--arm64',
   },
   'win-x64': {
     name: 'win-x64',
@@ -155,7 +143,7 @@ function writeReleaseRecord(
   environment: NodeJS.ProcessEnv,
   artifactsRoot: string,
 ): void {
-  if (target.platform === 'linux') return
+  if (target.name === 'linux-arm64') return
   const desktopVersion = packageVersion(join(APP_ROOT, 'package.json'), 'desktop package')
   const dshVersion = packageVersion(join(REPOSITORY_ROOT, 'package.json'), 'dsh package')
   if (desktopVersion !== dshVersion) {
@@ -196,7 +184,7 @@ export function resolveDesktopPackageTarget(
   }
   const target = TARGETS[name]
   if (target.platform === 'linux' && (hostPlatform !== 'linux' || hostArch !== target.arch)) {
-    throw new Error(`desktop package: ${name} requires a Linux ${target.arch} build host`)
+    throw new Error(`desktop package: ${target.name} requires a Linux ${target.arch} build host`)
   }
   if (target.platform === 'win32' && (hostPlatform !== 'win32' || hostArch !== 'x64')) {
     throw new Error('desktop package: win-x64 requires a Windows x64 build host')
@@ -270,7 +258,7 @@ export function parseDesktopPackageInvocation(
     target: resolveDesktopPackageTarget(name, hostPlatform, hostArch),
     directory: values.dir,
     prepareOnly: values['prepare-only'],
-    unsigned: values.unsigned || name.startsWith('linux-'),
+    unsigned: values.unsigned,
     skipNotarization: values['skip-notarization'],
     check: values.check,
     requestedBuildVersion,
@@ -348,6 +336,7 @@ async function resolveRequestedBuildVersion(
   const requested = invocation.requestedBuildVersion
   if (requested === undefined) return productVersion
   if (requested !== AUTOMATIC_BUILD_VERSION) return validateDesktopBuildVersion(requested, productVersion)
+  if (invocation.target.name === 'linux-x64' || invocation.target.name === 'linux-arm64') throw new Error('desktop package: Linux local builds require an explicit build version for version overrides')
   const paths = desktopTargetBuildPaths(invocation.target.name, environment)
   return suggestDesktopBuildVersion({
     productVersion, target: invocation.target.name,
@@ -364,12 +353,11 @@ async function main(): Promise<void> {
   if (invocation.skipNotarization) {
     process.stdout.write('desktop package: skipping notarization and stapling; internal debugging only, not qualified for distribution or update publishing\n')
   }
-  const environment = target.platform === 'linux' ? localLinuxPackageEnvironment()
-    : target.platform === 'darwin' && invocation.unsigned
-      ? localMacOSPackageEnvironment()
-      : loadDesktopPackageEnvironment(target.platform, process.env, APP_ROOT, {
-        unsigned: invocation.unsigned, prepareOnly: invocation.prepareOnly,
-      })
+  const environment = (target.platform !== 'win32' && invocation.unsigned)
+    ? localUnsignedPackageEnvironment()
+    : loadDesktopPackageEnvironment(target.platform, process.env, APP_ROOT, {
+      unsigned: invocation.unsigned, prepareOnly: invocation.prepareOnly,
+    })
   const productVersion = packageVersion(join(APP_ROOT, 'package.json'), 'desktop package')
   // Release settings come from the selected configuration files, so the version this run publishes is an
   // argument; the environment variable below only carries it to the child processes that build.
@@ -378,10 +366,10 @@ async function main(): Promise<void> {
   if (invocation.check) {
     validateDesktopPackageEnvironment(environment, target, invocation)
     await requireDesktopToolchain(target.platform, environment)
-    process.stdout.write(`desktop package: ${target.name} would publish ${buildVersion}; local configuration and toolchain valid, signing and notarization were not attempted\n`)
+    process.stdout.write(`desktop package: ${target.name} would build ${buildVersion}; local configuration and toolchain valid, signing and notarization were not attempted\n`)
     return
   }
-  process.stdout.write(`desktop package: ${target.name} publishes ${buildVersion}${buildVersion === productVersion ? '' : ` for product version ${productVersion}`}\n`)
+  process.stdout.write(`desktop package: ${target.name} builds ${buildVersion}${buildVersion === productVersion ? '' : ` for product version ${productVersion}`}\n`)
   const packaged = readDesktopBuildCommit(REPOSITORY_ROOT)
   Object.assign(environment, desktopBuildCommitEnvironment(packaged))
   const secrets = Object.entries(environment).filter(([name]) => /KEY|SECRET|TOKEN|PASSWORD|APPLE_ID/iu.test(name)).map(([, value]) => value ?? '')
@@ -408,7 +396,7 @@ async function main(): Promise<void> {
         ? packageTarget(invocation, environment, run)
         : withMacOSSigningKeychain(environment, signingEnvironment => packageTarget(invocation, signingEnvironment, run)), secrets)
     } else {
-      await packagingStep(run.directory, `${target.platform === 'linux' ? 'linux' : 'windows'}-package`, () => packageTarget(invocation, environment, run), secrets)
+      await packagingStep(run.directory, target.platform === 'linux' ? 'linux-package' : 'windows-package', () => packageTarget(invocation, environment, run), secrets)
     }
     success = true
   } catch (error) {
@@ -445,10 +433,10 @@ export async function packageTarget(
   const journal = target.platform === 'darwin' ? process.env.DSH_DESKTOP_PACKAGING_RUN_DIR : undefined
   const proxyEvent = (status: string) => { if (journal) recordPackagingEvent(journal, { type: 'notarization-proxy', status }) }
   const mac = target.platform === 'darwin' ? resolveMacOSPackageSettings(environment) : undefined
-  const packConcurrency = mac?.packConcurrency ?? (target.platform === 'win32' ? resolveWindowsPackageSettings(environment).packConcurrency : 4)
-  const packArguments = ['--concurrency', String(packConcurrency)]
+  const packConcurrency = target.platform === 'win32' ? resolveWindowsPackageSettings(environment).packConcurrency : mac?.packConcurrency
+  const packArguments = packConcurrency === undefined ? [] : ['--concurrency', String(packConcurrency)]
   const buildPaths = desktopTargetBuildPaths(target.name, environment)
-  if (target.platform !== 'linux' && !invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {
+  if (target.name !== 'linux-arm64' && !invocation.prepareOnly && !invocation.unsigned && !invocation.skipNotarization) {
     const releaseRecordPath = join(buildPaths.artifacts, desktopBuildRecordFilename(target.name))
     rmSync(releaseRecordPath, { force: true })
     rmSync(`${releaseRecordPath}.tmp`, { force: true })
@@ -508,16 +496,25 @@ export async function packageTarget(
     catch (error) { preparationFailure ??= { error }; throw error }
   }
   if (target.platform === 'win32') {
-    await packagingStep(run?.directory, 'windows:cua-helper', async () => {
-      const provider = 'packages/experimental/cua-windows'
-      const output = join(REPOSITORY_ROOT, provider, 'native/bin', `win-${target.arch}`)
+    const clearHelperOutput = (output: string, executable: string): void => {
       try {
         rmSync(output, { recursive: true, force: true })
       } catch (cause) {
-        throw new Error(`desktop package: cannot clear ${output}; stop any running dsh-cua-windows.exe and retry`, { cause })
+        throw new Error(`desktop package: cannot clear ${output}; stop any running ${executable} and retry`, { cause })
       }
+    }
+    await packagingStep(run?.directory, 'windows:cua-helper', async () => {
+      const provider = 'packages/computer-use/cua-windows'
+      clearHelperOutput(join(REPOSITORY_ROOT, provider, 'native/bin', `win-${target.arch}`), 'dsh-cua-windows.exe')
       const script = `build:native:${target.arch}`
       await executePreparation(['--dir', provider, 'run', script], buildEnv, REPOSITORY_ROOT)
+    })
+    await packagingStep(run?.directory, 'windows:app-cast-helper', async () => {
+      const provider = 'packages/computer-use/app-cast'
+      // The package ships every Windows helper under this directory, so a helper left for another CPU goes too.
+      clearHelperOutput(join(REPOSITORY_ROOT, provider, 'native/bin'), 'dsh-app-cast-helper.exe')
+      await executePreparation(['--dir', provider, 'run', 'build:native', '--arch', target.arch],
+        nativeBuildEnvironment(target.arch, buildEnv), REPOSITORY_ROOT)
     })
   }
   const pack = async (): Promise<void> => {

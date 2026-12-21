@@ -43,13 +43,13 @@ it('classifies the current workspace and shares only runtime patch bytes', () =>
   const repository = resolve(import.meta.dirname, '../../..')
   const before = readFileSync(join(repository, 'pnpm-lock.yaml'))
   const plan = prepareRuntimePatches(project, repository)
-  expect(plan.patches.map(entry => entry.spec)).toEqual(['@earendil-works/pi-ai@1.8.0', 'node-pty@1.2.0-beta.15'])
+  expect(plan.patches.map(entry => entry.spec)).toEqual(['@earendil-works/pi-ai@1.10.0', 'node-pty@1.2.0-beta.15'])
   expect(plan.workspaceOnly).toHaveLength(10)
   expect(plan.workspaceOnly).toContain('@botiverse/oar')
   expect(plan.workspaceOnly).toContain('lexical')
   const settings = yaml.load(readFileSync(join(project, 'pnpm-workspace.yaml'), 'utf8')) as { overrides: Record<string, string> }
   expect(settings.overrides['@earendil-works/pi-ai']).toBeUndefined()
-  expect(settings.overrides['@earendil-works/pi-ai@^1.8.0']).toBe('1.8.0')
+  expect(settings.overrides['@earendil-works/pi-ai@^1.10.0']).toBe('1.10.0')
   expect(readFileSync(join(repository, 'pnpm-lock.yaml')).equals(before)).toBe(true)
   writeFileSync(join(project, 'pnpm-lock.yaml'), yaml.dump({
     patchedDependencies: Object.fromEntries(plan.patches.map(entry => [entry.spec, entry.hash])),
@@ -161,15 +161,10 @@ it.each([false, true])('pnpm applies runtime-only bytes and rejects an inapplica
   expect(existsSync(join(source, 'node_modules'))).toBe(false)
 }, 45_000)
 
-it.each(['linux', 'darwin', 'win32'] as const)('stages sharp WASM only for Linux Electron (%s)', (platform) => {
-  const { project } = fixture()
-  const repository = resolve(import.meta.dirname, '../../..')
-  prepareRuntimePatches(project, repository, undefined, desktopRuntimeDependencyOverrides(platform))
-  const settings = yaml.load(readFileSync(join(project, 'pnpm-workspace.yaml'), 'utf8')) as { overrides: Record<string, string> }
-  const selected = Object.entries(settings.overrides).filter(([name]) => name.startsWith('@img/sharp-linux-'))
-  if (platform === 'linux') expect(selected).toEqual([
-    ['@img/sharp-linux-x64@0.35.5', 'npm:@img/sharp-wasm32@0.35.5'],
-    ['@img/sharp-linux-arm64@0.35.5', 'npm:@img/sharp-wasm32@0.35.5'],
-  ])
-  else expect(selected).toEqual([])
+it('uses WASM image processing only for the Linux ARM64 runtime', () => {
+  expect(desktopRuntimeDependencyOverrides({ platform: 'linux', arch: 'arm64' })['@img/sharp-linux-arm64@0.35.5'])
+    .toBe('npm:@img/sharp-wasm32@0.35.5')
+  for (const target of [{ platform: 'linux', arch: 'x64' }, { platform: 'darwin', arch: 'arm64' }] as const) {
+    expect(desktopRuntimeDependencyOverrides(target)['@img/sharp-linux-arm64@0.35.5']).toBeUndefined()
+  }
 })

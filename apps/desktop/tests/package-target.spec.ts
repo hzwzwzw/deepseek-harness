@@ -21,12 +21,26 @@ describe('desktop package target', () => {
     })
   })
 
+  it('selects native ARM64 Linux packaging and rejects cross-compilation', () => {
+    expect(resolveDesktopPackageTarget('linux-arm64', 'linux', 'arm64')).toMatchObject({
+      platform: 'linux', arch: 'arm64', builderPlatform: '--linux', builderArch: '--arm64',
+    })
+    expect(() => resolveDesktopPackageTarget('linux-arm64', 'linux', 'x64')).toThrow(/Linux arm64/u)
+  })
+
+  it('builds official Ubuntu AppImages by default', () => {
+    const invocation = parseDesktopPackageInvocation([], 'linux', 'x64')
+    expect(invocation.unsigned).toBe(false)
+    expect(desktopElectronBuilderArguments(invocation.target, false)).toContain('--linux')
+    expect(desktopElectronBuilderArguments(invocation.target, true)).toContain('--dir')
+  })
+
   it('allows an Apple Silicon host to build the Intel target through Rosetta', () => {
     expect(resolveDesktopPackageTarget('mac-x64', 'darwin', 'arm64').arch).toBe('x64')
   })
 
   it('rejects unsupported targets and hosts before building', () => {
-    expect(() => resolveDesktopPackageTarget('linux-riscv64', 'linux', 'riscv64')).toThrow(/unsupported target/u)
+    expect(() => resolveDesktopPackageTarget('linux-x64', 'linux', 'arm64')).toThrow(/Linux x64/u)
     expect(() => resolveDesktopPackageTarget('win-x64', 'darwin', 'arm64')).toThrow(/Windows x64/u)
     expect(() => resolveDesktopPackageTarget('mac-arm64', 'darwin', 'x64')).toThrow(/Apple Silicon/u)
     expect(() => resolveDesktopPackageTarget('mac-arm64', 'linux', 'arm64')).toThrow(/macOS/u)
@@ -156,18 +170,4 @@ it('allows skipping notarization only for signed macOS packages', () => {
     expect(() => parseDesktopPackageInvocation(['mac-arm64', '--skip-notarization', flag], 'darwin', 'arm64')).toThrow(/requires a signed macOS build/u)
   }
   expect(() => parseDesktopPackageInvocation(['win-x64', '--skip-notarization'], 'win32', 'x64')).toThrow(/requires a signed macOS build/u)
-})
-
-
-describe('Linux desktop packaging', () => {
-  it.each(['x64', 'arm64'] as const)('builds a local unsigned %s package on the matching host', (arch) => {
-    const invocation = parseDesktopPackageInvocation([`linux-${arch}`], 'linux', arch)
-    expect(invocation).toMatchObject({ unsigned: true, target: { platform: 'linux', arch } })
-    expect(desktopElectronBuilderArguments(invocation.target, true)).toContain('--linux')
-    expect(desktopElectronBuilderArguments(invocation.target, true)).toContain(`--${arch}`)
-    expect(parseDesktopPackageInvocation(['--prepare-only'], 'linux', arch)).toMatchObject({ unsigned: true, prepareOnly: true })
-    expect(() => resolveDesktopPackageTarget(`linux-${arch}`, 'darwin', arch)).toThrow(/requires a Linux/u)
-    expect(() => resolveDesktopPackageTarget(`linux-${arch}`, 'linux', arch === 'x64' ? 'arm64' : 'x64')).toThrow(/requires a Linux/u)
-    expect(() => parseDesktopPackageInvocation([`linux-${arch}`, '--skip-notarization'], 'linux', arch)).toThrow(/requires a signed macOS/u)
-  })
 })

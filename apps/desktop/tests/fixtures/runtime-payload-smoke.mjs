@@ -109,7 +109,6 @@ function checkKoffi() {
 /** Encode and decode a pixel through the packaged libvips binary. */
 async function checkSharp() {
   const sharp = requireRuntime('sharp')
-  if (process.platform === 'linux') assert.equal(typeof sharp.versions.emscripten, 'string', 'Linux Electron must use sharp WASM')
   const pixel = Buffer.from([17, 103, 231])
   const png = await sharp(pixel, { raw: { width: 1, height: 1, channels: 3 } }).png().toBuffer()
   const decoded = await sharp(png).raw().toBuffer({ resolveWithObject: true })
@@ -117,6 +116,13 @@ async function checkSharp() {
   assert.equal(decoded.info.height, 1)
   assert.equal(decoded.info.channels, 3)
   assert.deepEqual(decoded.data, pixel)
+  const { saveImageFile, readImageFile } = await import(pathToFileURL(requireRuntime.resolve('@deepseek-ai/dsh-attachment-local')).href)
+  const attachments = join(scratch, 'attachments', 'v1')
+  const ref = await saveImageFile(attachments, { data: png, mediaType: 'image/png', name: 'pixel.png' }, {
+    maxImageBytes: 4096, maxImagesPerMessage: 1, maxMessageImageBytes: 4096, maxImagePixels: 1, maxImageDimension: 1, mediaTypes: ['image/png'],
+  }, { maxPixels: 1, maxDimension: 1, maxBytes: 4096 })
+  const stored = await readImageFile(attachments, ref)
+  assert.deepEqual(await sharp(stored.data).raw().toBuffer(), pixel)
 }
 
 /** Exercise Domino parsing through the HTML converter and GFM plugin used by web_fetch. */

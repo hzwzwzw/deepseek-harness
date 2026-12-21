@@ -1,22 +1,8 @@
 /**
- * The text preview's body: a file's content, or the reason it is not showing.
- *
- * Two sources meet here. The standard `useResource` hook gives the file's
- * metadata — its version — and this type's
- * own store holds the content it read through its face. Metadata changes reload
- * the current preview while automatic refresh is enabled. A failed metadata frame — the file gone, its
- * workspace unknown — takes the same bar's place over the pages already loaded,
- * with the same reload. The type's controls, viewer choice, wrap and reload, sit at the end of
- * the path row; the Sidebar's strip carries none of them.
- *
- * A file address that names a directory is not a file at all: the tab hands
- * its place to the file browser, which shows that folder's contents.
- *
- * Every state renders inside `PreviewFrame`, which places the workspace
- * navigator and its header toggle from the files Factories, in docked and
- * floating panes. Both render empty when unregistered and stay mounted across
- * loading states. A document layer handling Escape calls `preventDefault()` to
- * keep the navigator from also closing.
+ * Renders stored pages against live file metadata. Keep loaded content on metadata failure and hand
+ * directories to the file browser. A document handling Escape must prevent the default so the navigator
+ * stays open.
+ * @see [How it reads](../../README.md#how-it-reads)
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
@@ -38,7 +24,7 @@ import { PreviewFrame } from './PreviewFrame.tsx'
 import { selectSessionDirectory } from '@deepseek-ai/dsh-api-session-controller/client/directories'
 import { hostFileOf } from './rpc.ts'
 import type { TextStore } from './store.ts'
-import type { DocumentContent } from './document/contract.ts'
+import type { DocumentContent, DocumentScrollNavigation } from './document/contract.ts'
 import { binaryDocumentPath, matchingDocumentPreviews } from './document/registry.ts'
 import type { DocumentPreviewDefinition } from './document/registry.ts'
 import { unviewableBinaryPath } from './document/unviewable.ts'
@@ -111,7 +97,8 @@ export function TextPreview({
     set([])
   }, [set, selected?.id])
   const bodyRef = useRef<HTMLDivElement | null>(null)
-  const scrollportRef = useRef<HTMLElement | null>(null)
+  const [scrollport, setScrollport] = useState<HTMLElement | null>(null)
+  const navigationRef = useRef<DocumentScrollNavigation | undefined>(undefined)
   const storedScrollTopRef = useRef(0)
   const [menuOpen, setMenuOpen] = useState(false)
   const absolutePath = meta.value?.absolutePath ?? current?.complete?.absolutePath
@@ -129,12 +116,14 @@ export function TextPreview({
   const bindBody = useCallback((body: HTMLDivElement | null): void => {
     const previous = bodyRef.current
     bodyRef.current = body
-    if (scrollportRef.current === null || scrollportRef.current === previous) scrollportRef.current = body
+    setScrollport(current => current === null || current === previous ? body : current)
   }, [])
-  const bindScrollport = useCallback((scrollport: HTMLElement | null): void => {
+  const bindScrollport = useCallback((scrollport: HTMLElement | null, owned?: DocumentScrollNavigation): void => {
     const next = scrollport ?? bodyRef.current
-    scrollportRef.current = next
-    if (next !== null) next.scrollTop = storedScrollTopRef.current
+    setScrollport(next)
+    navigationRef.current = owned
+    if (owned !== undefined) owned.restoreScroll(storedScrollTopRef.current)
+    else if (next !== null) next.scrollTop = storedScrollTopRef.current
   }, [])
 
   // First mount reads the first page; a body coming back to a tab with content
@@ -154,15 +143,21 @@ export function TextPreview({
   // loaded pages. A line navigation not answered yet positions the body itself.
   // Scroll writes preserve every identity here, so they never re-land.
   useEffect(() => {
-    const body = scrollportRef.current
+    const body = scrollport
     if (!hasContent || body === null || state === undefined) return
     if (mode === 'text-pages' && line !== undefined && current?.revision !== navigation.revision) return
-    body.scrollTop = Math.max(body.scrollTop, state.scrollTop)
-    if (mode === 'text-pages' && body.scrollTop + 1 < state.scrollTop && current !== undefined
+    const top = Math.max(body.scrollTop, state.scrollTop)
+    // A renderer-owned scrollport lands after its own layout measurement; its
+    // current height bounds the offset the loaded pages can reach.
+    const owned = navigationRef.current
+    if (owned !== undefined) owned.restoreScroll(top)
+    else body.scrollTop = top
+    const reached = owned === undefined ? body.scrollTop : body.scrollHeight - body.clientHeight
+    if (mode === 'text-pages' && reached + 1 < state.scrollTop && current !== undefined
       && !current.eof && !current.loading && current.failure === undefined && canRead) {
       loadPage(tab.id, file, loadedThrough + 1, signal, meta.value?.version)
     }
-  }, [hasContent, selected?.id, pages, current?.revision])
+  }, [hasContent, selected?.id, pages, current?.revision, scrollport])
 
   // Answer a navigation once: a line the pages do not reach yet loads the next
   // page (again, until the pages cover it or the file ends); a line they hold
@@ -170,7 +165,7 @@ export function TextPreview({
   // anchors answers it without moving. The store remembers the answer, so a
   // remount restores the reader's place instead.
   useEffect(() => {
-    const body = scrollportRef.current
+    const body = scrollport
     if (current === undefined || body === null || current.revision === navigation.revision) return
     if (line === undefined || mode !== 'text-pages' || selected?.sourceLines !== true) {
       actions.navigated(tab.id, navigation.revision)
@@ -182,16 +177,21 @@ export function TextPreview({
       }
       return
     }
-    const row = scrollToLine(body, line)
-    if (row === undefined && line <= loadedThrough) return
-    if (row !== undefined) markLine(body, row, line)
+    if (navigationRef.current !== undefined) {
+      navigationRef.current.revealLine(line)
+    } else {
+      const row = scrollToLine(body, line)
+      if (row === undefined && line <= loadedThrough) return
+      if (row !== undefined) markLine(body, row, line)
+    }
     actions.navigated(tab.id, navigation.revision)
-    // Recorded here as well as by the scroll event, so the store holds the
-    // landing before any later navigation reads it.
-    actions.scrolled(tab.id, body.scrollTop)
+    // A DOM row has landed already, so the store holds it before any later
+    // navigation reads it; a renderer-owned reveal scrolls after its next
+    // measurement, and its scroll event records the landing.
+    if (navigationRef.current === undefined) actions.scrolled(tab.id, body.scrollTop)
   }, [
     navigation.revision, line, loadedThrough, current?.eof, current?.loading, current?.failure, started,
-    selected?.id, mode, file, canRead, meta.value?.version,
+    selected?.id, mode, file, canRead, meta.value?.version, scrollport,
   ])
 
   const rendererReload = useCallback((): void => {
@@ -373,7 +373,7 @@ export function TextPreview({
                 onClick={() => {
                   actions.toggledWrap(tab.id)
                   // Wrapping reflows the lines under a line mark without resizing its scrollport.
-                  const body = scrollportRef.current
+                  const body = scrollport
                   /* v8 ignore next -- callback refs bind the scrollport during commit, before user input. */
                   if (body !== null) clearLineMark(body)
                 }}
@@ -417,7 +417,7 @@ export function TextPreview({
         data-textpreview-body
         data-textpreview-wrap={state.wrap ? '' : undefined}
         onScrollCapture={(event) => {
-          const body = scrollportRef.current
+          const body = scrollport
           /* v8 ignore next -- callback refs bind the scrollport during commit, before user input. */
           if (body === null) return
           if (event.target !== body) return
